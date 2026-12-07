@@ -124,7 +124,7 @@ label{font-size:.76rem;font-weight:600;letter-spacing:.02em}
 #sh h3{font-size:1.05rem;font-weight:600}
 #sh::before{content:"";display:block;width:38px;height:4px;border-radius:4px;background:var(--line);margin:-8px auto 14px}
 .lh{letter-spacing:.06em;font-size:.66rem}
-.chip{cursor:pointer}.chip img,.chip i{border:2px solid var(--line);transition:border-color .2s}.chip:hover img,.chip:hover i{border-color:var(--or)}
+.chip{cursor:pointer;position:relative}.chip.warn:after{content:'';position:absolute;top:-1px;right:-1px;width:11px;height:11px;border-radius:50%;background:#ff6a00;border:2px solid var(--bg,#111)}.chip img,.chip i{border:2px solid var(--line);transition:border-color .2s}.chip:hover img,.chip:hover i{border-color:var(--or)}
 .pf{display:flex;gap:14px;align-items:center;padding:4px 0 6px}.pf b{font-size:1.02rem;display:block}.pf .sy{color:var(--grn)}.pf .sy.w{color:var(--or)}
 .sg{margin-top:20px}.sg h4{font-family:Poppins,sans-serif;font-size:.68rem;font-weight:600;text-transform:uppercase;letter-spacing:.09em;color:var(--mut);margin:0 0 4px}
 .li{display:flex;align-items:center;gap:14px;width:100%;text-align:left;padding:12px 2px;border-top:1px solid var(--line);font-weight:500;font-size:.93rem}.sg h4+.li{border-top:0}
@@ -272,7 +272,7 @@ const dayDiff=s=>{const n=new Date();return Math.round((new Date(n.getFullYear()
 function setTheme(t){theme=t;localStorage.kb_theme2=t;document.documentElement.dataset.t=t;document.querySelector('meta[name=theme-color]').content=t==='dark'?'#0b0b0c':'#ffffff';$('#tg').innerHTML=ic(t==='dark'?'sun':'moon');if($('#app').classList.contains('hide')===false&&view==='set')render();if(window._pf)profile()}
 
 /* ---------- data ---------- */
-let user=JSON.parse(localStorage.kb_user||'null'),token=null,exp=0,tc=null,db,view='home',tab='c',cid=null,q='',flt='all',srt='rec',dirty=false,timer;
+let user=JSON.parse(localStorage.kb_user||'null'),token=null,exp=0,needAuth=false,tc=null,db,view='home',tab='c',cid=null,q='',flt='all',srt='rec',dirty=false,timer;
 const key=()=>'kb_data_'+(user?user.email:'guest');
 const blank=()=>({b:[{id:1,n:'मेरो व्यवसाय',c:[]}],cur:1,u:0});
 const loadLocal=()=>{try{db=JSON.parse(localStorage.getItem(key()))||blank()}catch(e){db=blank()}fix()};
@@ -291,9 +291,17 @@ const toast=m=>{const t=$('#toast');t.textContent=pick(m);t.classList.add('on');
 function save(){db.u=Date.now();localStorage.setItem(key(),JSON.stringify(db));if(user){dirty=true;chip();clearTimeout(timer);timer=setTimeout(()=>backup(true),2500)}}
 
 /* ---------- Drive backup ---------- */
-function getToken(i){return new Promise((res,rej)=>{if(token&&Date.now()<exp-60000)return res(token);if(!tc)return rej('no-client');
-  tc.callback=r=>{if(r.error)return rej(r.error);token=r.access_token;exp=Date.now()+r.expires_in*1000;res(token)};tc.error_callback=()=>rej('popup');
-  tc.requestAccessToken({prompt:i?'':'none',login_hint:user&&user.email})})}
+/* token survives page refresh (valid ~1h) */
+(function(){try{const t=JSON.parse(localStorage.kb_tok||'null');if(t&&user&&t.u===user.email&&Date.now()<t.e-60000){token=t.t;exp=t.e}else localStorage.removeItem('kb_tok')}catch(e){}})();
+/* IMPORTANT: Google's token client opens a popup/new tab for every request, even "silent" ones.
+   On mobile that tab hangs on "One moment please...". So we ONLY ask Google when the user taps (i=true).
+   Background sync (i=false) just uses the saved token, and never opens anything. */
+function getToken(i){return new Promise((res,rej)=>{if(token&&Date.now()<exp-60000)return res(token);
+  if(!i){needAuth=true;chip();return rej(new Error('auth-needed'))}
+  if(!tc)return rej(new Error('no-client'));
+  tc.callback=r=>{if(r.error)return rej(new Error(r.error));token=r.access_token;exp=Date.now()+r.expires_in*1000;needAuth=false;try{localStorage.kb_tok=JSON.stringify({t:token,e:exp,u:user&&user.email})}catch(e){}chip();res(token)};
+  tc.error_callback=e=>rej(new Error((e&&e.type)||'popup'));
+  tc.requestAccessToken({prompt:'',login_hint:user&&user.email})})}
 async function gapi(url,o={}){const t=await getToken(o.i);o.headers=Object.assign({Authorization:'Bearer '+t},o.headers||{});const r=await fetch(url,o);if(!r.ok)throw new Error(r.status);return r}
 async function fileId(i){const r=await gapi("https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=name%3D'merokhata.json'&fields=files(id)",{i});const j=await r.json();return j.files[0]&&j.files[0].id}
 let busy=false,hinted=false;
@@ -311,9 +319,9 @@ $('#gl').onclick=async()=>{if(CLIENT_ID.startsWith('YOUR_'))return toast('फा
   try{await getToken(true);const u=await(await fetch('https://www.googleapis.com/oauth2/v3/userinfo',{headers:{Authorization:'Bearer '+token}})).json();
     user={email:u.email,name:u.name||u.email,pic:u.picture};localStorage.kb_user=JSON.stringify(user);loadLocal();enter();await restore(false)}catch(e){toast('लगइन असफल · Login failed')}};
 $('#guest').onclick=()=>{user=null;localStorage.removeItem('kb_user');loadLocal();enter()};
-function logout(){if(user&&dirty&&!confirm('ब्याकअप नभएको डाटा छ। जारी राख्ने? · Unsynced data. Continue?'))return;if(token&&window.google)google.accounts.oauth2.revoke(token);localStorage.removeItem('kb_user');location.reload()}
+function logout(){if(user&&dirty&&!confirm('ब्याकअप नभएको डाटा छ। जारी राख्ने? · Unsynced data. Continue?'))return;if(token&&window.google)google.accounts.oauth2.revoke(token);localStorage.removeItem('kb_user');localStorage.removeItem('kb_tok');location.reload()}
 function enter(){$('#login').classList.add('hide');$('#app').classList.remove('hide');chip();render()}
-function chip(){$('#chip').innerHTML=user?`${user.pic?`<img src="${esc(user.pic)}" referrerpolicy="no-referrer" alt="">`:`<i>${esc(user.name[0])}</i>`}`:`<i>G</i>`}
+function chip(){const w=user&&needAuth&&dirty;$('#chip').classList.toggle('warn',!!w);$('#chip').title=w?'Drive sync रोकिएको — ट्याप गरी जोड्नुहोस् · Tap to reconnect':'सेटिङ · Settings';$('#chip').innerHTML=user?`${user.pic?`<img src="${esc(user.pic)}" referrerpolicy="no-referrer" alt="">`:`<i>${esc(user.name[0])}</i>`}`:`<i>G</i>`}
 
 /* ---------- views ---------- */
 /* ---------- navigation + hardware back ---------- */
@@ -556,14 +564,13 @@ document.addEventListener('keydown',e=>{
 });
 
 /* ---------- auto backup ---------- */
-$('#chip').onclick=profile;$('#chip').title='सेटिङ · Settings';
+$('#chip').onclick=()=>{if(user&&needAuth&&dirty)backup(false);else profile()};chip();
 function autoCheck(){if(!user||!db)return;const sy=+localStorage.getItem('kb_sync_'+user.email)||0;if(db.u>sy)dirty=true;if(dirty){chip();backup(true)}}
 setInterval(autoCheck,60000);
 document.addEventListener('visibilitychange',()=>{if(user&&dirty)backup(true)});
 window.addEventListener('pagehide',()=>{if(user&&dirty)backup(true)});
 if(user)setTimeout(autoCheck,3000);
 /* quiet retry: when the Google token has expired, refresh it on the user's next tap (browsers allow this only from a tap) */
-let _lt=0;document.addEventListener('pointerdown',()=>{if(user&&dirty&&!busy&&(!token||Date.now()>exp-60000)&&Date.now()-_lt>120000){_lt=Date.now();backup(true)}},true);
 lzDom(document.body);langUI();lockUI();
 </script>
 </body>
