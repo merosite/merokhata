@@ -243,8 +243,8 @@ textarea.in,select.in{width:100%;font:inherit}textarea.in{min-height:64px;resize
 </script>
 <script>
 /* ====== SETUP: yaha aafno Google OAuth Client ID rakhnus ====== */
-const CLIENT_ID='972469851323-js4ap4f1q2g5ad2umkov1796ndcbq59p.apps.googleusercontent.com';
-const SCOPE='openid email profile https://www.googleapis.com/auth/drive.appdata';
+const CLIENT_ID='http://972469851323-js4ap4f1q2g5ad2umkov1796ndcbq59p.apps.googleusercontent.com/';
+const SCOPE='openid email profile https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.appdata';
 const LANG=localStorage.kb_lang==='en'?'en':'ne',T=(n,e)=>LANG==='ne'?n:e;document.documentElement.lang=LANG;
 /* ============================================================== */
 const $=s=>document.querySelector(s);
@@ -292,24 +292,33 @@ function save(){db.u=Date.now();localStorage.setItem(key(),JSON.stringify(db));i
 
 /* ---------- Drive backup ---------- */
 /* token survives page refresh (valid ~1h) */
-(function(){try{const t=JSON.parse(localStorage.kb_tok||'null');if(t&&user&&t.u===user.email&&Date.now()<t.e-60000){token=t.t;exp=t.e}else localStorage.removeItem('kb_tok')}catch(e){}})();
+(function(){try{const t=JSON.parse(localStorage.kb_tok2||'null');if(t&&user&&t.u===user.email&&Date.now()<t.e-60000){token=t.t;exp=t.e}else localStorage.removeItem('kb_tok2')}catch(e){}})();
 /* IMPORTANT: Google's token client opens a popup/new tab for every request, even "silent" ones.
    On mobile that tab hangs on "One moment please...". So we ONLY ask Google when the user taps (i=true).
    Background sync (i=false) just uses the saved token, and never opens anything. */
 function getToken(i){return new Promise((res,rej)=>{if(token&&Date.now()<exp-60000)return res(token);
   if(!i){needAuth=true;chip();return rej(new Error('auth-needed'))}
   if(!tc)return rej(new Error('no-client'));
-  tc.callback=r=>{if(r.error)return rej(new Error(r.error));token=r.access_token;exp=Date.now()+r.expires_in*1000;needAuth=false;try{localStorage.kb_tok=JSON.stringify({t:token,e:exp,u:user&&user.email})}catch(e){}chip();res(token)};
+  tc.callback=r=>{if(r.error)return rej(new Error(r.error));token=r.access_token;exp=Date.now()+r.expires_in*1000;needAuth=false;try{localStorage.kb_tok2=JSON.stringify({t:token,e:exp,u:user&&user.email})}catch(e){}chip();res(token)};
   tc.error_callback=e=>rej(new Error((e&&e.type)||'popup'));
   tc.requestAccessToken({prompt:'',login_hint:user&&user.email})})}
 async function gapi(url,o={}){const t=await getToken(o.i);o.headers=Object.assign({Authorization:'Bearer '+t},o.headers||{});const r=await fetch(url,o);if(!r.ok)throw new Error(r.status);return r}
-async function fileId(i){const r=await gapi("https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=name%3D'merokhata.json'&fields=files(id)",{i});const j=await r.json();return j.files[0]&&j.files[0].id}
+/* visible "merokhata" folder in the user's own Google Drive (drive.file scope = only files this app created) */
+async function folderId(i,create){const q=encodeURIComponent("mimeType='application/vnd.google-apps.folder' and name='merokhata' and trashed=false");
+  const r=await gapi(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)`,{i});const j=await r.json();
+  if(j.files&&j.files[0])return j.files[0].id;if(!create)return null;
+  const c=await gapi('https://www.googleapis.com/drive/v3/files?fields=id',{i,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'merokhata',mimeType:'application/vnd.google-apps.folder'})});
+  return (await c.json()).id}
+async function fileId(i){const f=await folderId(i,false);if(!f)return null;const q=encodeURIComponent(`name='merokhata.json' and '${f}' in parents and trashed=false`);
+  const r=await gapi(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)`,{i});const j=await r.json();return j.files[0]&&j.files[0].id}
+/* old hidden backup (appDataFolder) - only used to restore data saved by the previous version */
+async function legacyId(i){const r=await gapi("https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=name%3D'merokhata.json'&fields=files(id)",{i});const j=await r.json();return j.files[0]&&j.files[0].id}
 let busy=false,hinted=false;
 async function backup(silent){if(!user||busy)return;initGoogle();const I=!silent;busy=true;try{const id=await fileId(I),body=JSON.stringify(db);
   if(id)await gapi(`https://www.googleapis.com/upload/drive/v3/files/${id}?uploadType=media`,{i:I,method:'PATCH',body,headers:{'Content-Type':'application/json'}});
-  else{const bd='kbx',m=`--${bd}\r\nContent-Type: application/json\r\n\r\n{"name":"merokhata.json","parents":["appDataFolder"]}\r\n--${bd}\r\nContent-Type: application/json\r\n\r\n${body}\r\n--${bd}--`;await gapi('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart',{i:I,method:'POST',body:m,headers:{'Content-Type':'multipart/related; boundary='+bd}})}
+  else{const bd='kbx',m=`--${bd}\r\nContent-Type: application/json\r\n\r\n{"name":"merokhata.json","parents":["${await folderId(I,true)}"]}\r\n--${bd}\r\nContent-Type: application/json\r\n\r\n${body}\r\n--${bd}--`;await gapi('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart',{i:I,method:'POST',body:m,headers:{'Content-Type':'multipart/related; boundary='+bd}})}
   dirty=false;hinted=false;localStorage.setItem('kb_sync_'+user.email,db.u);localStorage.setItem('kb_last_'+user.email,Date.now());chip();if(!silent)toast('✓ Gmail मा ब्याकअप भयो · Backed up')}catch(e){dirty=true;chip();console.error('backup',e);if(!silent)toast('ब्याकअप असफल · Backup failed ('+(e&&e.message||e)+')')}finally{busy=false}}
-async function restore(manual){try{const id=await fileId(manual);if(!id){if(manual)toast('क्लाउडमा डाटा छैन · No backup found');return}
+async function restore(manual){try{let id=await fileId(manual);if(!id)id=await legacyId(manual).catch(()=>null);if(!id){if(manual)toast('क्लाउडमा डाटा छैन · No backup found');return}
   const r=await gapi(`https://www.googleapis.com/drive/v3/files/${id}?alt=media`,{i:manual});const cd=await r.json();
   if(manual||cd.u>db.u){db=cd;fix();localStorage.setItem(key(),JSON.stringify(db));render();toast('✓ डाटा पुनःप्राप्त · Data restored')}}catch(e){if(manual)toast('Restore असफल · Restore failed')}}
 
@@ -319,7 +328,7 @@ $('#gl').onclick=async()=>{if(CLIENT_ID.startsWith('YOUR_'))return toast('फा
   try{await getToken(true);const u=await(await fetch('https://www.googleapis.com/oauth2/v3/userinfo',{headers:{Authorization:'Bearer '+token}})).json();
     user={email:u.email,name:u.name||u.email,pic:u.picture};localStorage.kb_user=JSON.stringify(user);loadLocal();enter();await restore(false)}catch(e){toast('लगइन असफल · Login failed')}};
 $('#guest').onclick=()=>{user=null;localStorage.removeItem('kb_user');loadLocal();enter()};
-function logout(){if(user&&dirty&&!confirm('ब्याकअप नभएको डाटा छ। जारी राख्ने? · Unsynced data. Continue?'))return;if(token&&window.google)google.accounts.oauth2.revoke(token);localStorage.removeItem('kb_user');localStorage.removeItem('kb_tok');location.reload()}
+function logout(){if(user&&dirty&&!confirm('ब्याकअप नभएको डाटा छ। जारी राख्ने? · Unsynced data. Continue?'))return;if(token&&window.google)google.accounts.oauth2.revoke(token);localStorage.removeItem('kb_user');localStorage.removeItem('kb_tok2');location.reload()}
 function enter(){$('#login').classList.add('hide');$('#app').classList.remove('hide');chip();render()}
 function chip(){const w=user&&needAuth&&dirty;$('#chip').classList.toggle('warn',!!w);$('#chip').title=w?'Drive sync रोकिएको — ट्याप गरी जोड्नुहोस् · Tap to reconnect':'सेटिङ · Settings';$('#chip').innerHTML=user?`${user.pic?`<img src="${esc(user.pic)}" referrerpolicy="no-referrer" alt="">`:`<i>${esc(user.name[0])}</i>`}`:`<i>G</i>`}
 
